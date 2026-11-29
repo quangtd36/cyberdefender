@@ -482,6 +482,17 @@ Tất cả các lệnh sau đều được thực thi dưới danh tính `dander
 | 20:03:40  | `tasklist`                                                    | Liệt kê process đang chạy                                                                                                                           |
 | 20:08:17  | `whoami /all`                                                 | Kiểm tra lại thông tin chi tiết user `danderson`                                                                                                    |
 
+```spl
+index=main source="XmlWinEventLog:Security" earliest="07/17/2025:19:50:00" EventCode=4624 TargetUserName=ServiceAdmin
+| table _time, TargetUserName, TargetDomainName, TargetLogonId,
+  TargetLinkedLogonId, LogonType, IpAddress,
+  AuthenticationPackageName, ElevatedToken
+| sort _time
+```
+
+![[images/image48.png]]
+
+Security Event ID 4624 chưa ghi nhận tài khoản ServiceAdmin được sử dụng để đăng nhập vào hệ thống.
 ##### 6.3.2. Tải và thực thi `install.bat` (20:17 – 20:29)
 
 | Thời gian | Lệnh                                                                                 | Mô tả                                                                                    |
@@ -653,6 +664,16 @@ index=main host="IT-WS01" earliest="07/17/2025:21:11:00"
 
 Event 4732 xác nhận user `WDAGUtilityAccount2` đã được thêm vào cả 2 nhóm `BUILTIN\Administrators` và `BUILTIN\Remote Desktop Users`.
 
+```spl
+index=main source="XmlWinEventLog:Security" earliest="07/17/2025:21:09:38" EventCode=4624 TargetUserName=WDAGUtilityAccount2
+| table _time, TargetUserName, TargetDomainName, TargetLogonId,
+  TargetLinkedLogonId, LogonType, IpAddress,
+  AuthenticationPackageName, ElevatedToken
+| sort _time
+```
+
+![[images/image47.png]]
+Security Event ID 4624 chưa ghi nhận tài khoản WDAGUtilityAccount2 được sử dụng để đăng nhập vào hệ thống.
 #### 8.4. Vô hiệu hóa Windows Defender
 
 | Thời gian | Lệnh                                                                        | Mô tả                                                                                                                                                                                             |
@@ -725,7 +746,7 @@ index=main source="XmlWinEventLog:Microsoft-Windows-Sysmon/Operational"
 
 Vào **2025-07-17 21:36:24**, Sysmon event id 10 ghi nhận process `netsupport.exe` mở handle tới process `lsass.exe` với access mask là **0x1010** (`PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ`). Đây là dấu hiệu cho thấy hành vi dump credentials từ bộ nhớ LSASS.
 
-#### 8.6. WMI Remote Execution — Thay đổi firewall trên DC01
+#### 8.6. Thay đổi cấu hình firewall trên DC01
 
 Khoảng hơn 30 phút sau khi ghi nhận hành vi truy cập bộ nhớ process LSASS, attacker thực thi thêm các lệnh sau:
 
@@ -796,7 +817,7 @@ index=main host=DC01 earliest="07/18/2025:01:02:00" EventCode=4672 SubjectUserNa
 ![[images/image44.png]]
 
 Vì có quyền quản trị trên DC01 nên user alarck được gán các privilege đặc biệt
-#### 9.1. WMI Execution trên DC01 (wmiexec/Impacket)
+#### 9.1. Remote WMI Execution trên DC01 (wmiexec/Impacket)
 
 ```spl
 index=main source="XmlWinEventLog:Microsoft-Windows-Sysmon/Operational" host=DC01 earliest="07/18/2025:01:02:00" EventCode=1 user=aclark
