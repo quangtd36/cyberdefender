@@ -812,7 +812,7 @@ index=main host=DC01 earliest="07/18/2025:01:02:00" EventCode=4672 SubjectUserNa
 | table _time SubjectLogonId PrivilegeList
 ```
 
-![[images/image44.png]]
+![](images/image44.png)
 
 Vì có quyền quản trị trên DC01 nên user alarck được gán các privilege đặc biệt
 #### 9.1. Remote WMI Execution trên DC01 (wmiexec/Impacket)
