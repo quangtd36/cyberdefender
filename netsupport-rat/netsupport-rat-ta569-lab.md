@@ -445,7 +445,7 @@ host="eve.json" event_type=dcerpc src_ip=10.10.11.130 dest_ip=10.10.11.216 dest_
 | sort _time
 ```
 
-![[images/image46.png]]
+![](images/image46.png)
 
 Log suricata cho biết RAT gọi các hàm thuộc DRSUAPI interface (uuid = e3514235-4b06-11d1-ab04-00c04fc2dcd2), trong đó chỉ có 1 hàm đáng chú ý đó là IDL_DRSCrackNames (opnum 12) - hàm này có chức năng truy vấn AD object và chuyển tên object thành định dạng được hỗ trợ (Distinguished Name, SID, ...) . Có thể các kết nối này nhằm mục đính Discovery.
 #### 6.3. Các lệnh thực thi từ C2
@@ -490,7 +490,7 @@ index=main source="XmlWinEventLog:Security" earliest="07/17/2025:19:50:00" Event
 | sort _time
 ```
 
-![[images/image48.png]]
+![](images/image48.png)
 
 Security Event ID 4624 chưa ghi nhận tài khoản ServiceAdmin được sử dụng để đăng nhập vào hệ thống.
 ##### 6.3.2. Tải và thực thi `install.bat` (20:17 – 20:29)
@@ -672,7 +672,8 @@ index=main source="XmlWinEventLog:Security" earliest="07/17/2025:21:09:38" Event
 | sort _time
 ```
 
-![[images/image47.png]]
+![](images/image47.png)
+
 Security Event ID 4624 chưa ghi nhận tài khoản WDAGUtilityAccount2 được sử dụng để đăng nhập vào hệ thống.
 #### 8.4. Vô hiệu hóa Windows Defender
 
@@ -841,7 +842,7 @@ Các lệnh quan sát được:
 index=main host=DC01 source="XmlWinEventLog:Microsoft-Windows-Sysmon/Operational" earliest="07/18/2025:01:06:00" EventCode=11 ("Data_backup_20250716.zip" OR "ntds.dit")
 ```
 
-![[images/image45.png]]
+![](images/image45.png)
 
 Sysmon Event ID 11 chưa ghi nhận tệp ntds.dit hay Data_backup_20250716.zip được tạo ra.
 # Incident Timeline – NetSupport RAT - TA569 Lab
