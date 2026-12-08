@@ -88,11 +88,11 @@ index="kerberoasted" earliest="10/16/2023:07:50:00" latest="10/16/2023:07:51:00"
 
 Vào **2023-10-16 07:48:07.456**, ghi nhận một event đăng nhập thành công trên DC01 từ IP `10.0.0.154` (cùng IP thực hiện Kerberoast) sử dụng tài khoản `SQLService` với **Logon Type 3** (network logon) và Logon ID `0x1684f4`.
 
-Sau đó, attacker dùng máy Kali để **RDP vào DC01** với tài khoản `SQLService` đã đánh cắp được. Quá trình xác thực RDP diễn ra theo chuẩn **NLA (Network Level Authentication)**:
+Sau đó, attacker dùng máy Kali để **RDP vào DC01** với tài khoản `SQLService` đã đánh cắp được. Quá trình xác thực RDP diễn ra theo cơ chế **NLA (Network Level Authentication)**:
 
-1. **07:50:25.377** — Xác thực qua mạng sử dụng giao thức **CredSSP** (giao thức dùng để truyền thông tin đăng nhập Kerberos hoặc NTLM từ client sang server trong phiên RDP). Ở đây, Source workstation = `kali` (`10.0.0.154`), giao thức sử dụng là **NTLM**.
-2. **07:50:29.129–07:50:29.134** — Sau khi xác thực thành công, server thực hiện yêu cầu **TGT** và **TGS** cho tài khoản đăng nhập với DC. Vì DC chính là server mà attacker RDP vào nên hai vé này được cấp nội bộ trên cổng loopback (`::1`) để chuẩn bị môi trường nạp profile cho user `SQLService`.
-3. **07:50:29.151** — Đăng nhập RDP thành công, event id 4624 với **Logon Type 10** được sinh ra trên DC. Do service account (`SQLService`) có đặc quyền cao, **UAC tách làm 2 token**: `0x180a36` (elevated) và `0x180a0e` (filtered).
+1. **2023-10-16 07:50:25.377** — Xác thực qua mạng (network authentication) sử dụng giao thức **CredSSP** (Credential Security Support Provider) để truyền thông tin đăng nhập Kerberos hoặc NTLM từ client sang server thông qua 1 kênh TLS được encrypt trong phiên RDP. Ở đây, RDP client là `kali` (`10.0.0.154`), giao thức được sử dụng trong quá trình xác thực mạng ban đầu là **NTLM**.
+2. **2023-10-16 07:50:29.129–07:50:29.134** — Sau khi xác thực thành công, RDP server sử dụng thông tin đăng nhập có được nhằm thiết lập 1 phiên đăng nhập domain trên máy đích qua giao thức Kerberos. Cụ thể, RDP server thực hiện yêu cầu **TGT** và **TGS** cho tài khoản đăng nhập với DC. Vì DC chính là server mà attacker RDP vào nên hai vé này được cấp nội bộ trên cổng loopback (`::1`) để chuẩn bị môi trường nạp profile cho user `SQLService`.
+3. **2023-10-16 07:50:29.151** — Đăng nhập RDP thành công, event id 4624 với **Logon Type 10** được sinh ra trên DC. Do service account (`SQLService`) có đặc quyền cao và window UAC được bật, **UAC tách làm 2 token**: `0x180a36` (elevated) và `0x180a0e` (filtered).
 
 ### 3. Service độc hại thứ nhất — `iOOEDsXjWeGRAyGl`
 
@@ -134,9 +134,23 @@ Vào **2023-10-16 07:48:10.484**, event 7045 ghi nhận một service với tên
 
 ![](images/image8.png)
 
-Sau khi deobfuscate và phân tích luồng thực thi, xác định script này khởi tạo một process PowerShell 32-bit ẩn cửa sổ thực thi, sau đó cấp phát vùng nhớ trong process này để nạp và thực thi shellcode được giải mã từ Base64. Shellcode đóng vai trò là một **Reverse TCP shell**, chủ động thiết lập kết nối đến C2 server của attacker nhằm nhận và thực thi lệnh. Việc sử dụng kết nối outbound có thể giúp attacker **vượt qua các quy tắc firewall hạn chế kết nối inbound**, nếu lưu lượng outbound đến C2 không bị chặn.
+Script này trước tiên khởi chạy một tiến trình PowerShell 32-bit để thực thi 1 lệnh PowerShell chứa payload độc hại. Lệnh này trước tiên thực hiện bypass AMSI (Antimalware Scan Interface) nhằm né tránh cơ chế quét mã độc và cố gắng tác động lên cơ chế ghi log của PowerShell nhằm hạn chế khả năng bị phát hiện, sau đó chèn shellcode vào vùng nhớ của chính tiến trình PowerShell hiện tại và tạo một thread mới để thực thi shellcode.
 
-#### 3.5. Process tree
+Đoạn shellcode đóng vai trò là một **Reverse TCP Shell**, chủ động thiết lập kết nối outbound đến C2 server của attacker tại `85.214.121.47:8080`. Thông qua kết nối này, attacker có thể gửi lệnh, thực thi lệnh trên máy nạn nhân thông qua một phiên `cmd.exe` và nhận lại kết quả thực thi.
+
+Việc chủ động thiết lập kết nối outbound thay vì chờ kết nối inbound giúp attacker tránh được các quy tắc firewall hạn chế kết nối từ bên ngoài vào hệ thống. Tuy nhiên, kết nối chỉ có thể được thiết lập thành công nếu lưu lượng outbound đến C2 server không bị chặn bởi firewall hoặc các cơ chế bảo mật mạng khác.
+
+#### 3.5. Kết nối C2
+
+```spl
+index="kerberoasted" earliest="10/16/2023:07:48:00" {df949e0c-eabb-652c-ce00-000000001500} event.code=3
+| table _time winlog.event_data.Image winlog.event_data.ProcessId winlog.event_data.DestinationIp winlog.event_data.DestinationPort
+```
+![alt text](image.png)
+
+Vào **2023-10-16 07:48:15.373**, Sysmon event id 3 ghi nhận process PowerShell (PID 1756) bắt đầu kết nối tới C2 server `85.214.121.47` trên port `8080`.
+
+#### 3.6. Process tree
 
 ```spl
 index="kerberoasted" earliest="10/16/2023:07:48:07" latest="10/16/2023:07:55:25"
@@ -170,34 +184,22 @@ Vào **2023-10-16 07:48:10.704**, service độc hại khởi chạy thành côn
   2023-10-16 07:54:53      └── [3156] whoami /groups
 ```
 
-Từ **07:48:26** đến **07:48:53**, process PowerShell C2 agent (PID 1756) khởi chạy `cmd.exe` (PID 644) để thực thi các lệnh sau:
+Sau đó, từ **2023-10-16 07:48:26** đến **2023-10-16 07:48:53**, process PowerShell C2 agent (PID 1756) khởi chạy `cmd.exe` (PID 644) để thực thi các lệnh sau:
 
 | Thời gian | Lệnh | Mô tả |
 |---|---|---|
-| 07:48:28 | `hostname` | Xác định tên máy |
-| 07:48:31 | `whoami` | Kiểm tra user hiện tại |
-| 07:48:38 | `reg add "hklm\...\terminal server" /f /v fDenyTSConnections /t REG_DWORD /d 0` | Bật RDP bằng cách đặt giá trị `fDenyTSConnections = 0` |
-| 07:48:44 | `netsh firewall set service remoteadmin enable` | Mở port cho các dịch vụ quản trị từ xa như WMI, RPC, ... |
-| 07:48:53 | `netsh firewall set service remotedesktop enable` | Mở port TCP 3389 (TDP) cho phép Remote Desktop |
+| 2023-10-16 07:48:28 | `hostname` | Xác định tên máy |
+| 2023-10-16 07:48:31 | `whoami` | Kiểm tra user hiện tại |
+| 2023-10-16 07:48:38 | `reg add "hklm\...\terminal server" /f /v fDenyTSConnections /t REG_DWORD /d 0` | Bật RDP bằng cách đặt giá trị `fDenyTSConnections = 0` |
+| 2023-10-16 07:48:44 | `netsh firewall set service remoteadmin enable` | Mở port cho các dịch vụ quản trị từ xa như WMI, RPC, ... |
+| 2023-10-16 07:48:53 | `netsh firewall set service remotedesktop enable` | Mở port TCP 3389 (TDP) cho phép RDP vào DC |
 
 Sau đó khoảng 6 phút, ghi nhận thêm các lệnh:
 
 | Thời gian | Lệnh | Mô tả |
 |---|---|---|
-| 07:54:52 | `cmd.exe /c "echo. \| powershell get-host"` | Thu thập thông tin về PowerShell engine |
-| 07:54:53 | `cmd.exe /c whoami /groups` | Liệt kê toàn bộ nhóm mà tài khoản hiện tại là thành viên |
-
-#### 3.6. Kết nối C2
-
-```spl
-index="kerberoasted" earliest="10/16/2023:07:48:07" latest="10/16/2023:07:55:25"
-  winlog.event_data.ProcessId=1756 "event.code"=3
-| table _time winlog.event_data.DestinationIp winlog.event_data.DestinationPort
-```
-
-![](images/image10.png)
-
-Vào **2023-10-16 07:48:15.373**, Sysmon event id 3 ghi nhận process PowerShell (PID 1756) bắt đầu kết nối tới C2 server `85.214.121.47` trên port `8080`.
+| 2023-10-16 07:54:52 | `cmd.exe /c "echo. \| powershell get-host"` | Thu thập thông tin về PowerShell engine |
+| 2023-10-16 07:54:53 | `cmd.exe /c whoami /groups` | Liệt kê toàn bộ nhóm mà tài khoản hiện tại là thành viên |
 
 ### 4. Phiên RDP của attacker
 
@@ -234,7 +236,7 @@ index="kerberoasted" earliest="10/16/2023:07:50:00" latest="10/16/2023:08:19:00"
 
 ![](images/image13.png)
 
-Trong phiên RDP, không ghi nhận hoạt động độc hại đáng kể — attacker chủ yếu thao tác thông qua **2 service được tạo trên DC từ xa**.
+Trong phiên RDP, không ghi nhận hoạt động độc hại đáng kể — attacker chủ yếu thao tác thông qua **2 service được tạo trên DC từ xa**, nhiều khả năng attacker RDP vào DC01 để xác nhận các thay đổi thực hiện qua các lệnh phía trên đã thành công hay chưa.
 
 ### 5. Service độc hại thứ hai — `YeDIRrUiXDmvRLyq`
 
@@ -257,10 +259,11 @@ Vào **2023-10-16 07:57:12.322**, event 7045 ghi nhận service với tên `YeDI
 Phiên đăng nhập quan sát được lúc trước:
 ![](images/image15.png)
 
-Event 4647 tương ứng cho phiên này:
+Event 4647 ghi nhận phiên logon này kết thúc vào **2023-10-16 07:57:13**:
 ![](images/image16.png)
 
-#### 5.2. Phân tích payload
+#### 5.2. Phân tích câu lệnh
+- Câu lệnh được thực thi bởi service thứ 2 này tương tự như như câu lệnh trong service ban đầu, chỉ thay đổi tên biến. 
 
 #### 5.3. Process tree
 
@@ -276,7 +279,7 @@ index="kerberoasted" earliest="10/16/2023:07:50:00" latest="10/16/2023:08:19:00"
 
 ![](images/image17.png)
 
-Vào **2023-10-16 07:57:12.633**, service được khởi chạy (PID 5084). Ngay sau đó vào **07:57:13.122**, một process PowerShell 32-bit (PID 8304) đóng vai trò như một C2 agent thực thi các câu lệnh:
+Vào **2023-10-16 07:57:12.633**, service được khởi chạy với PID 5084. Ngay sau đó vào **07:57:13.122**, một process PowerShell 32-bit (PID 8304) đóng vai trò như một C2 agent thực thi các câu lệnh:
 
 ```text
 [616] C:\Windows\System32\services.exe  
@@ -317,24 +320,24 @@ index="kerberoasted" earliest="10/16/2023:07:50:00" latest="10/16/2023:08:19:00"
 
 Process PowerShell (PID 8304) thực thi các lệnh sau:
 
-| Lệnh | Mô tả |
-|---|---|
-| `cmd.exe /c "echo. \| powershell get-host"` | Thu thập thông tin PowerShell engine |
-| `cmd.exe /c whoami /groups` | Liệt kê nhóm thành viên của tài khoản hiện tại |
-| `powershell.exe -EncodedCommand ...` (PID 4492) | Lấy payload ẩn trong biến môi trường `oIRcXpum`, decode base64 rồi thực thi |
-| `powershell.exe -EncodedCommand ...` (PID 8424) | Xóa biến môi trường `oIRcXpum` nhằm phi tang dấu vết |
+| Thờ gian | Lệnh | Mô tả |
+|---|---|---|
+| 2023-10-16 07:58:04 | `cmd.exe /c "echo. \| powershell get-host"` | Thu thập thông tin PowerShell engine |
+| 2023-10-16 07:58:05 | `cmd.exe /c whoami /groups` | Liệt kê nhóm thành viên của tài khoản hiện tại |
+| 2023-10-16 07:58:05 | `powershell.exe -EncodedCommand ...` (PID 4492) | Lấy payload ẩn trong biến môi trường `oIRcXpum`, decode base64 rồi thực thi |
+| 2023-10-16 07:58:09 | `powershell.exe -EncodedCommand ...` (PID 8424) | Xóa biến môi trường `oIRcXpum` nhằm che đậy dấu vết |
 
 **Decode lệnh (PID 4492):**
 
 ![](images/image20.png)
 
-Payload được lưu trong giá trị biến môi trường `oIRcXpum`, decode Base64 rồi thực thi.
+Truy xuất payload được lưu trong giá trị biến môi trường `oIRcXpum` nằm ở phạm vi người dùng hiện tại (user), decode Base64 rồi thực thi ngay trong memory với cmdlet Invoke-Expression.
 
 **Decode lệnh (PID 8424):**
 
 ![](images/image21.png)
 
-Xóa biến môi trường `oIRcXpum` chứa payload nhằm xóa dấu vết.
+Sau khi thực thi payload ẩn giấu, xóa biến môi trường `oIRcXpum` chứa payload nhằm che đậy dấu vết.
 
 ### 6. WMI Persistence
 
@@ -372,15 +375,15 @@ Tuy nhiên, chưa ghi nhận **event id 21** nào (WMI binding giữa filter và
 | 2023-10-16 07:48:10.704 | Execution / Defense Evasion | T1059.003 / T1059.001 / T1027.010 | Windows Command Shell / PowerShell / Command Obfuscation | Câu lệnh mà attacker thiết lập chạy như là một service khởi chạy cmd.exe để thực thi 1 lệnh PowerShell bị obfuscate qua nhiều tầng (Sysmon Event 1). |
 | 2023-10-16 07:48:15.373 | Command and Control | T1095 | Non-Application Layer Protocol | Process PowerShell (PID 1756) kết nối tới 85.214.121.47:8080 nhằm nhận lệnh (Sysmon Event 3).  |
 | 2023-10-16 07:48:28–07:48:31 | Discovery | T1082 / T1033 | System Information Discovery / System Owner-User Discovery | Attacker thực thi 2 lệnh hostname (07:48:28) và whoami (07:48:31) qua PowerShell C2 agent(Sysmon Event 1). |
-| 2023-10-16<br>07:48:38 | Defense Impairment  | T1112 | Modify Registry | Thiết lập giá trị fDenyTSConnections = 0 (Sysmon Event 1). |
-| 2023-10-16<br>07:48:44–07:48:53 | Defense Impairment | T1686.003 | Disable or Modify System Firewall: Windows Host Firewall | Thực thi 2 lệnh netsh firewall set service remoteadmin enable (07:48:44) và netsh firewall set service remotedesktop enable (07:48:53) (Sysmon Event 1). |
+| 2023-10-16<br>07:48:38 | Defense Impairment  | T1112 | Modify Registry | Thiết lập registry value fDenyTSConnections = 0 nhằm cho phép RDP vào DC (Sysmon Event 1). |
+| 2023-10-16<br>07:48:44–07:48:53 | Defense Impairment | T1686.003 | Disable or Modify System Firewall: Windows Host Firewall | Thực thi 2 lệnh netsh firewall set service remoteadmin enable (07:48:44) và netsh firewall set service remotedesktop enable (07:48:53) nhằm mở firewall cho RDP (Sysmon Event 1). |
 | 2023-10-16 07:50:25.377 | Lateral Movement | T1021.001 / T1078.002 | Remote Services: Remote Desktop Protocol / Domain Accounts | RDP thành công vào DC01 từ workstation kali (10.0.0.154), xác thực sử dụng tài khoản SQLService chiếm được (Event 4624). |
-| 2023-10-16 07:54:52–07:54:53 | Discovery | T1069 / T1059.001 | Permission Groups Discovery / PowerShell | PowerShel C2 agent (PID 1756) thực thi 2 lệnh powershell get-host (07:54:52) và whoami /groups (07:54:53), thu thập thông tin ứng dụng chạy PowerShell engine và nhóm thành viên user hiện tại (Sysmon Event 1). |
+| 2023-10-16 07:54:52–07:54:53 | Discovery | T1069 / T1059.001 | Permission Groups Discovery / PowerShell | PowerShel C2 agent (PID 1756) thực thi 2 lệnh powershell get-host (07:54:52) và whoami /groups (07:54:53), thu thập thông tin ứng dụng chạy PowerShell engine và nhóm mà user hiện tại là thành viên (Sysmon Event 1). |
 | 2023-10-16 07:57:12.322 | Execution | T1569.002 | System Services: Service Execution | Cài service thứ 2 với tên YeDIRrUiXDmvRLyq chạy lệnh dưới danh tính SYSTEM (Event 7045). |
 | 2023-10-16 07:57:12.633– 07:57:13.122 | Execution / Defense Evasion | T1059.003 / T1059.001 / T1027.010 | Windows Command Shell / PowerShell / Command Obfuscation | Service thứ 2 sau khi khởi chạy sinh ra process cmd.exe (PID 5084) để chạy 1 lệnh PowerShell (PID 8304) cũng đóng vai trò như 1 C2 agent (Sysmon event 1). |
 | 2023-10-16 07:57:14.774 | Command and Control | T1095 | Non-Application Layer Protocol | PowerShell C2 agent thứ 2 (PID 8304) tiếp tục kết nối tới 85.214.121.47:8080 để nhận lệnh, tương tự như agent đầu tiên (Sysmon Event 3). |
 | 2023-10-16 07:58:04–07:58:05 | Discovery | T1069 / T1059.001 | Permission Groups Discovery / PowerShell | C2 agent (PID 8304) thực thi 2 lệnh: powershell get-host và whoami /groups (Sysmon Event 1). |
-| 2023-10-16 07:58:05 | Execution / Defense Evasion | T1059.001 / T1027.010 / T1027.011 | PowerShell / Command Obfuscation / Fileless Storage | Process powershell.exe (PID 4492) đọc payload giấu trong biến môi trường oIRcXpum, giải mã Base64 và thực thi payload (Sysmon Event 1). |
+| 2023-10-16 07:58:05 | Execution / Defense Evasion | T1059.001 / T1027.010 / T1027.011 | PowerShell / Command Obfuscation / Fileless Storage | Process c2 agent powershell.exe (PID 4492) đọc payload giấu trong biến môi trường oIRcXpum, decode Base64 rồi thực thi payload (Sysmon Event 1). |
 | 2023-10-16<br>07:58:06 | Persistence / Masquerading | T1546.003 / T1036 | Event Triggered Execution: WMI Event Subscription / Masquerading | Tạo WMI Event Filter và Event Consumer Updater (đặt tên consumer là Updater giả mạo trình cập nhật vô hại) nhằm tự động thực thi lệnh khi điều kiện filter thỏa mãn, tuy nhiên, không ghi nhận Sysmon Event 21 - liên kết filter và consumer và cũng chưa xác nhận persistence hoạt động (Sysmon Event 19 và 20). |
 | 2023-10-16 07:58:09 | Defense Evasion | - | - | Khởi chạy 1 lệnh PowerShell (PID 8424) xóa biến môi trường oIRcXpum sau khi thực thi (Sysmon Event 1). |
 
