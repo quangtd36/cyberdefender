@@ -16,6 +16,9 @@ Note: Your Domain Controller is configured to audit Kerberos Service Ticket Oper
 
 **Domain:** `cybercactus.local`
 
+### Log 
+![alt text](images/image25.png)
+Lab cho log trên DC01 với 3 kênh log là: Sysmon, Security và System
 
 ## Kĩ thuật tấn công Kerberoast
 
@@ -25,7 +28,7 @@ Kerberoast là kĩ thuật tấn công trong đó attacker gửi **TGS-REQ** (y�
 
 ### 1. Phát hiện hoạt động Kerberoast
 
-Để phát hiệt hoat động Kerberoast, lọc các **event id 4769** (TGS request) và gom theo khung thời gian 5 giây vì attacker thường xin TGS hàng loạt cho nhiều SPN cùng lúc nên trong khung thời gian ngắn này có thể xuất hiện cùng lúc nhiều service được request từ cùng 1 nguồn:
+Để phát hiện dấu hiệu của hoạt động Kerberoasting, tiến hành lọc các Security Event ID 4769 - TGS-REQ và nhóm các sự kiện theo khung thời gian 5 giây. Do attacker thường sử dụng công cụ tự động để gửi hàng loạt TGS-REQ nhắm tới nhiều SPN trong thời gian ngắn, việc nhóm các sự kiện theo cách này giúp xác định những trường hợp một tài khoản từ cùng địa chỉ IP nguồn yêu cầu Service Ticket cho nhiều dịch vụ khác nhau trong một khoảng thời gian ngắn:
 
 ```spl
 index="kerberoasted" event.code=4769 NOT winlog.event_data.ServiceName IN ("*$", "krbtgt")
@@ -42,7 +45,7 @@ index="kerberoasted" event.code=4769 NOT winlog.event_data.ServiceName IN ("*$",
 
 ![](images/image1.png)
 
-User `johndoe@CYBERCACTUS.LOCAL` từ IP `10.0.0.154` đã gửi TGS request tới **2 service khác nhau** (`FileShareService` và `SQLService`) trong cùng một khung thời gian 5 giây (2023-10-16 07:37:30). Tiếp tục điều tra chi tiết các event id 4769 tương ứng:
+Kết quả truy vấn cho thấy tài khoản johndoe@CYBERCACTUS.LOCAL từ địa chỉ IP 10.0.0.154 đã gửi TGS-REQ để yêu cầu Service Ticket cho hai service khác nhau (FileShareService và SQLService) trong cùng một khung thời gian 5 giây (2023-10-16 07:37:30). Ngoài ra, trường EncryptionType có giá trị 0x17, cho biết các Service Ticket được mã hóa bằng thuật toán RC4-HMAC — một thuật toán mã hóa yếu, thường bị lợi dụng trong các cuộc tấn công Kerberoasting do chi phí crack password offline thấp hơn so với AES. Sự kết hợp giữa việc yêu cầu Service Ticket cho nhiều service trong thời gian ngắn và việc sử dụng RC4-HMAC là dấu hiệu thường thấy của hoạt động Kerberoasting. Tiếp tục phân tích chi tiết 2 Event ID 4769 tương ứng để làm rõ hoạt động này:
 
 ```spl
 index="kerberoasted" event.code=4769
@@ -55,7 +58,17 @@ index="kerberoasted" event.code=4769
 
 ![](images/image2.png)
 
-Hai sự kiện diễn ra lần lượt vào `2023-10-16T07:37:34.716Z` và `2023-10-16T07:37:34.740Z` — gần như đồng thời, gợi ý rõ ràng rằng attacker sử dụng **công cụ tự động** gửi TGS request thay vì thao tác thủ công. Từ đó, xác định hai service bị nhắm tới là **FileShareService** và **SQLService** với timestamp khoảng sau `2023-10-16 07:37:30`. Tiếp theo, lọc các hoạt động đăng nhập sử dụng hai tài khoản service này.
+Hai sự kiện diễn ra lần lượt vào `2023-10-16T07:37:34.716Z` và `2023-10-16T07:37:34.740Z` — gần như đồng thời, gợi ý rõ ràng rằng attacker sử dụng **công cụ tự động** gửi TGS request thay vì thao tác thủ công. Từ đó, xác định hai service bị nhắm tới là **FileShareService** và **SQLService** với timestamp khoảng sau `2023-10-16 07:37:30`. 
+
+```spl
+index="kerberoasted" event.code IN (4768, 4769)
+| stats count by winlog.event_data.TicketEncryptionType
+```
+![alt text](images/image26.png)
+
+Kết quả thống kê các Event ID 4768 và 4769 cho thấy toàn bộ 257 sự kiện có giá trị TicketEncryptionType là 0x17 (RC4-HMAC). Điều này cho thấy RC4-HMAC là thuật toán mã hóa Kerberos Ticket duy nhất được ghi nhận trong tập log của môi trường AD đang điều tra.
+
+Tiếp theo, lọc các hoạt động đăng nhập sử dụng hai tài khoản service trên:
 
 ### 2. Phiên đăng nhập từ tài khoản service bị chiếm
 
@@ -94,6 +107,8 @@ Sau đó, attacker dùng máy Kali để **RDP vào DC01** với tài khoản `S
 2. **2023-10-16 07:50:29.129–07:50:29.134** — Sau khi xác thực thành công, RDP server sử dụng thông tin đăng nhập có được nhằm thiết lập 1 phiên đăng nhập domain trên máy đích qua giao thức Kerberos. Cụ thể, RDP server thực hiện yêu cầu **TGT** và **TGS** cho tài khoản đăng nhập với DC. Vì DC chính là server mà attacker RDP vào nên hai vé này được cấp nội bộ trên cổng loopback (`::1`) để chuẩn bị môi trường nạp profile cho user `SQLService`.
 3. **2023-10-16 07:50:29.151** — Đăng nhập RDP thành công, event id 4624 với **Logon Type 10** được sinh ra trên DC. Do service account (`SQLService`) có đặc quyền cao và window UAC được bật, **UAC tách làm 2 token**: `0x180a36` (elevated) và `0x180a0e` (filtered).
 
+Vào **2023-10-26 07:57:08**, attacker thực hiện thêm 1 phiên đăng nhập qua mạng (Logon Type 3) sử dụng tài khoản SQLService.
+
 ### 3. Service độc hại thứ nhất — `iOOEDsXjWeGRAyGl`
 
 #### 3.1. Phiên logon 0x1684f4
@@ -130,15 +145,22 @@ index="kerberoasted" earliest="10/16/2023:07:48:07" latest="10/16/2023:07:50:25"
 
 Vào **2023-10-16 07:48:10.484**, event 7045 ghi nhận một service với tên `iOOEDsXjWeGRAyGl` được cài đặt trên hệ thống và thiết lập chạy dưới danh tính **SYSTEM**. Trường `ImagePath` cho thấy service gọi `cmd.exe` để thực thi một câu lệnh PowerShell bị obfuscate qua nhiều tầng.
 
-#### 3.4. Phân tích payload
+#### 3.4. Phân tích câu lệnh
 
-![](images/image8.png)
+![alt text](images/image27.png)
+Khởi chạy 1 process PowerShell 32-bit nhằm thực thi 1 lệnh PowerShell 
 
-Script này trước tiên khởi chạy một tiến trình PowerShell 32-bit để thực thi 1 lệnh PowerShell chứa payload độc hại. Lệnh này trước tiên thực hiện bypass AMSI (Antimalware Scan Interface) nhằm né tránh cơ chế quét mã độc và cố gắng tác động lên cơ chế ghi log của PowerShell nhằm hạn chế khả năng bị phát hiện, sau đó chèn shellcode vào vùng nhớ của chính tiến trình PowerShell hiện tại và tạo một thread mới để thực thi shellcode.
+![alt text](images/image28.png)
+Lệnh này cố gắng bypass AMSI và vô hiệu hóa cơ chế PowerShell Script Block Logging trong process hiện tại nhằm hạn chế khả năng phát hiện và ghi log payload độc hại. Sau đó, script decode base64 và unzip Gzip payload tiếp theo rồi thực thi
 
-Đoạn shellcode đóng vai trò là một **Reverse TCP Shell**, chủ động thiết lập kết nối outbound đến C2 server của attacker tại `85.214.121.47:8080`. Thông qua kết nối này, attacker có thể gửi lệnh, thực thi lệnh trên máy nạn nhân thông qua một phiên `cmd.exe` và nhận lại kết quả thực thi.
+![alt text](images/image29.png)
+Payload tiếp theo decode base64 shellcode rồi ghi shellcode vào 1 buffer được cấp phát qua winapi VirtualAlloc, sau đó, gọi CreateThread thực thi shellcode. Đoạn shellcode thiết lập 1 Reverse TCP shell tới 85.214.121.47:8080 rồi chạy lệnh qua cmd.
 
-Việc chủ động thiết lập kết nối outbound thay vì chờ kết nối inbound giúp attacker tránh được các quy tắc firewall hạn chế kết nối từ bên ngoài vào hệ thống. Tuy nhiên, kết nối chỉ có thể được thiết lập thành công nếu lưu lượng outbound đến C2 server không bị chặn bởi firewall hoặc các cơ chế bảo mật mạng khác.
+
+Giải thích lệnh thực thi qua service:
+- Lệnh này trước tiên khởi chạy một process PowerShell 32-bit để thực thi 1 lệnh PowerShell chứa payload độc hại. Lệnh này thực hiện bypass AMSI (Antimalware Scan Interface) nhằm né tránh cơ chế quét mã độc và cố gắng tác động lên cơ chế ghi log của PowerShell nhằm hạn chế khả năng bị phát hiện, sau đó chèn shellcode vào vùng nhớ của chính process PowerShell hiện tại và tạo một thread mới để thực thi shellcode.
+- Đoạn shellcode đóng vai trò là một Reverse TCP Shell, chủ động thiết lập kết nối outbound đến C2 server của attacker tại 85.214.121.47:8080. Thông qua kết nối này, attacker có thể gửi lệnh, thực thi lệnh trên máy nạn nhân thông qua một phiên cmd.exe và nhận lại kết quả thực thi.
+- Việc chủ động thiết lập kết nối outbound thay vì chờ kết nối inbound giúp attacker tránh được các quy tắc firewall hạn chế kết nối từ bên ngoài vào hệ thống. Tuy nhiên, kết nối chỉ có thể được thiết lập thành công nếu lưu lượng outbound đến C2 server không bị chặn bởi firewall hoặc các cơ chế bảo mật mạng khác.
 
 #### 3.5. Kết nối C2
 
@@ -146,7 +168,7 @@ Việc chủ động thiết lập kết nối outbound thay vì chờ kết n�
 index="kerberoasted" earliest="10/16/2023:07:48:00" {df949e0c-eabb-652c-ce00-000000001500} event.code=3
 | table _time winlog.event_data.Image winlog.event_data.ProcessId winlog.event_data.DestinationIp winlog.event_data.DestinationPort
 ```
-![alt text](image.png)
+![alt text](images/image30.png)
 
 Vào **2023-10-16 07:48:15.373**, Sysmon event id 3 ghi nhận process PowerShell (PID 1756) bắt đầu kết nối tới C2 server `85.214.121.47` trên port `8080`.
 
@@ -190,7 +212,7 @@ Sau đó, từ **2023-10-16 07:48:26** đến **2023-10-16 07:48:53**, process P
 |---|---|---|
 | 2023-10-16 07:48:28 | `hostname` | Xác định tên máy |
 | 2023-10-16 07:48:31 | `whoami` | Kiểm tra user hiện tại |
-| 2023-10-16 07:48:38 | `reg add "hklm\...\terminal server" /f /v fDenyTSConnections /t REG_DWORD /d 0` | Bật RDP bằng cách đặt giá trị `fDenyTSConnections = 0` |
+| 2023-10-16 07:48:38 | `reg add "hklm\...\terminal server" /f /v fDenyTSConnections /t REG_DWORD /d 0` | Cho phép kết nối RDP bằng cách thiết lập giá trị `fDenyTSConnections = 0` |
 | 2023-10-16 07:48:44 | `netsh firewall set service remoteadmin enable` | Mở port cho các dịch vụ quản trị từ xa như WMI, RPC, ... |
 | 2023-10-16 07:48:53 | `netsh firewall set service remotedesktop enable` | Mở port TCP 3389 (TDP) cho phép RDP vào DC |
 
@@ -198,7 +220,7 @@ Sau đó khoảng 6 phút, ghi nhận thêm các lệnh:
 
 | Thời gian | Lệnh | Mô tả |
 |---|---|---|
-| 2023-10-16 07:54:52 | `cmd.exe /c "echo. \| powershell get-host"` | Thu thập thông tin về PowerShell engine |
+| 2023-10-16 07:54:52 | `cmd.exe /c "echo. \| powershell get-host"` | Thu thập thông tin về chương trình chạy PowerShell |
 | 2023-10-16 07:54:53 | `cmd.exe /c whoami /groups` | Liệt kê toàn bộ nhóm mà tài khoản hiện tại là thành viên |
 
 ### 4. Phiên RDP của attacker
@@ -236,7 +258,7 @@ index="kerberoasted" earliest="10/16/2023:07:50:00" latest="10/16/2023:08:19:00"
 
 ![](images/image13.png)
 
-Trong phiên RDP, không ghi nhận hoạt động độc hại đáng kể — attacker chủ yếu thao tác thông qua **2 service được tạo trên DC từ xa**, nhiều khả năng attacker RDP vào DC01 để xác nhận các thay đổi thực hiện qua các lệnh phía trên đã thành công hay chưa.
+Trong phiên RDP, không ghi nhận hoạt động độc hại — attacker chủ yếu thao tác thông qua **2 service được tạo trên DC từ xa**, nhiều khả năng attacker RDP vào DC01 để xác nhận các thay đổi thực hiện qua các lệnh phía trên đã thành công hay chưa.
 
 ### 5. Service độc hại thứ hai — `YeDIRrUiXDmvRLyq`
 
@@ -259,8 +281,12 @@ Vào **2023-10-16 07:57:12.322**, event 7045 ghi nhận service với tên `YeDI
 Phiên đăng nhập quan sát được lúc trước:
 ![](images/image15.png)
 
-Event 4647 ghi nhận phiên logon này kết thúc vào **2023-10-16 07:57:13**:
+```spl
+index="kerberoasted" earliest="10/16/2023:07:57:00" latest="10/16/2023:07:58:00"
+event.code=4634 "winlog.event_data.TargetLogonId"=0x27c1f7
+```
 ![](images/image16.png)
+Event 4634 ghi nhận phiên logon này kết thúc vào **2023-10-16 07:57:13**.
 
 #### 5.2. Phân tích câu lệnh
 - Câu lệnh được thực thi bởi service thứ 2 này tương tự như như câu lệnh trong service ban đầu, chỉ thay đổi tên biến. 
@@ -322,22 +348,22 @@ Process PowerShell (PID 8304) thực thi các lệnh sau:
 
 | Thờ gian | Lệnh | Mô tả |
 |---|---|---|
-| 2023-10-16 07:58:04 | `cmd.exe /c "echo. \| powershell get-host"` | Thu thập thông tin PowerShell engine |
+| 2023-10-16 07:58:04 | `cmd.exe /c "echo. \| powershell get-host"` | Thu thập thông tin chương trình chạy PowerShell |
 | 2023-10-16 07:58:05 | `cmd.exe /c whoami /groups` | Liệt kê nhóm thành viên của tài khoản hiện tại |
-| 2023-10-16 07:58:05 | `powershell.exe -EncodedCommand ...` (PID 4492) | Lấy payload ẩn trong biến môi trường `oIRcXpum`, decode base64 rồi thực thi |
-| 2023-10-16 07:58:09 | `powershell.exe -EncodedCommand ...` (PID 8424) | Xóa biến môi trường `oIRcXpum` nhằm che đậy dấu vết |
+| 2023-10-16 07:58:05 | `powershell.exe -EncodedCommand ...` (PID 4492) | Lấy payload ẩn trong biến môi trường, decode base64 rồi thực thi |
+| 2023-10-16 07:58:09 | `powershell.exe -EncodedCommand ...` (PID 8424) | Xóa biến môi trường chứa payload nhằm che đậy dấu vết |
 
 **Decode lệnh (PID 4492):**
 
 ![](images/image20.png)
 
-Truy xuất payload được lưu trong giá trị biến môi trường `oIRcXpum` nằm ở phạm vi người dùng hiện tại (user), decode Base64 rồi thực thi ngay trong memory với cmdlet Invoke-Expression.
+Payload được chia thành nhiều phần và lưu trong các biến môi trường thuộc phạm vi người dùng hiện tại (User), có tên chứa chuỗi oIRcXpum. Câu lệnh lọc ra các biến môi trường này, sắp xếp chúng theo tên bằng Sort-Object, sau đó truy xuất và nối các giá trị tương ứng thành một chuỗi hoàn chỉnh, lưu vào biến $qx3i. Tiếp theo, câu lệnh decode chuỗi Base64 thành mảng byte và chuyển đổi mảng byte thành chuỗi Unicode (UTF-16LE) để khôi phục nội dung PowerShell payload gốc. Cuối cùng, payload được thực thi trực tiếp trong memory thông qua cmdlet Invoke-Expression mà không cần ghi thành 1 tệp PowerShell script ra ổ đĩa.
 
 **Decode lệnh (PID 8424):**
 
 ![](images/image21.png)
 
-Sau khi thực thi payload ẩn giấu, xóa biến môi trường `oIRcXpum` chứa payload nhằm che đậy dấu vết.
+Sau khi thực thi payload ẩn giấu, attacker thực hiện 1 câu lệnh PowerShell thực hiện xóa các biến môi trường có tên chứa chuỗi oIRcXpum — nơi lưu trữ các thành phần của payload — nhằm loại bỏ dấu vết và hạn chế khả năng khôi phục payload trong quá trình điều tra.
 
 ### 6. WMI Persistence
 
@@ -362,7 +388,7 @@ index="kerberoasted" earliest="10/16/2023:07:50:00" event.code=21
 
 ![](images/image24.png)
 
-Tuy nhiên, chưa ghi nhận **event id 21** nào (WMI binding giữa filter và consumer). Đồng thời, trong log process cũng chưa thấy hành động định nghĩa trong consumer được thực thi.
+Tuy nhiên, chưa ghi nhận **event id 21** nào (WMI binding giữa filter và consumer) trong log được cấp. Đồng thời, trong log process cũng chưa thấy hành động định nghĩa trong consumer được thực thi.
 
 # Incident Timeline — Kerberoasted
 
